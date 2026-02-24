@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>SHATTERPOINT - SEASONAL WARFARE</title>
+<style>
+body { margin:0; overflow:hidden; background:#000; font-family:'Segoe UI', sans-serif; user-select: none; }
+#topUI {
+position: absolute; top: 0; left: 0; width: 100%;
+height: 70px; background: rgba(0, 5, 10, 0.85);
+display: flex; align-items: center; justify-content: space-between;
+padding: 0 20px; box-sizing: border-box; border-bottom: 3px solid #00c6ff;
+z-index: 100; color: white; display: none;
+}
+#mainMenu {
+position:absolute; inset:0;
+display:flex; flex-direction:column;
+justify-content:center; align-items:center;
+background: radial-gradient(circle, #002040 0%, #000 100%);
+color:white; z-index:1000;
+}
+.btn {
+padding:8px 15px; font-size:14px; border:2px solid #00c6ff;
+border-radius:5px; cursor:pointer; font-weight:bold;
+background: rgba(0, 198, 255, 0.1); color: #00c6ff; transition: 0.2s;
+}
+.btn:hover { background: #00c6ff; color: black; box-shadow: 0 0 15px #00c6ff; }
+#healthBar { width: 150px; height: 15px; background: #300; border: 1px solid #fff; }
+#healthFill { height: 100%; width: 100%; background: #00ff00; }
+#seasonAlert {
+position: absolute; top: 100px; left: 50%; transform: translateX(-50%);
+color: #00c6ff; font-size: 35px; font-weight: bold; text-shadow: 0 0 15px #00c6ff;
+display: none; z-index: 50; letter-spacing: 2px; text-transform: uppercase;
+}
+#shopUI { display: flex; gap: 10px; }
+</style>
+</head>
+<body oncontextmenu="return false;">
+
+<div id="mainMenu">
+<h1 style="font-size: 50px; margin-bottom: 0;">SHATTERPOINT</h1>
+<p style="color: #00c6ff; letter-spacing: 2px;">LEFT CLICK: SWORD | RIGHT CLICK: GUN (IF OWNED)</p>
+<button class="btn" id="startBtn" style="font-size: 20px; padding: 15px 30px;">DEPLOY</button>
+</div>
+
+<div id="topUI">
+<div style="display:flex; gap:20px; align-items:center;">
+<div>KILLS: <span id="killCount">0</span></div>
+<div id="healthBar"><div id="healthFill"></div></div>
+<div id="coinDisplay" style="color:gold; font-weight:bold; font-size: 18px;">0 COINS</div>
+</div>
+<div id="gStatus" style="color:#ff0055; font-weight:bold;">[G] POWER READY</div>
+
+<div id="shopUI">
+<button class="btn" id="buySword">EVOLVE BLADE (10c)</button>
+<button class="btn" id="buyGun" style="border-color:#ffcc00; color:#ffcc00;">BUY BLASTER (50c)</button>
+</div>
+</div>
+
+<div id="seasonAlert">ENVIRONMENT SHIFT</div>
+
+<script type="module">
+import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js";
+
+let scene, camera, renderer, player, sword, bladeMat, gunGroup;
+let enemies = [], projectiles = [], playerProjectiles = [];
+let health = 100, coins = 0, swordDamage = 45, gunDamage = 25, totalKills = 0;
+let enemyBaseSpeed = 0.15, enemyBaseHp = 50;
+let gameRunning = false, keys = {}, gCooldown = false, hasGun = false;
+
+// Jump Variables
+let yVelocity = 0, isJumping = false;
+const gravity = -0.018;
+
+// Seasons / Environments
+const environments = [
+{ name: "NEON VOID", bg: 0x02050a, grid: 0x00c6ff, light: 0xffffff },
+{ name: "CRIMSON WASTES", bg: 0x2a0000, grid: 0xff0055, light: 0xffaaaa },
+{ name: "TOXIC SWAMP", bg: 0x001a05, grid: 0x00ff00, light: 0xaaffaa },
+{ name: "ICE TUNDRA", bg: 0x001122, grid: 0x00ffff, light: 0xffffff },
+{ name: "GOLDEN DESERT", bg: 0x221100, grid: 0xffcc00, light: 0xffffaa }
+];
+let currentEnv = 0;
+let gridHelper, mainLight;
+
+function init() {
+scene = new THREE.Scene();
+scene.background = new THREE.Color(environments[0].bg);
+scene.fog = new THREE.FogExp2(environments[0].bg, 0.005);
+
+camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+document.body.appendChild(renderer.domElement);
+
+mainLight = new THREE.AmbientLight(environments[0].light, 0.6);
+scene.add(mainLight);
+
+gridHelper = new THREE.GridHelper(1000, 100, environments[0].grid, 0x000000);
+scene.add(gridHelper);
+
+createPlayer();
+setupInput();
+animate();
+}
+
+function changeSeason() {
+currentEnv = (currentEnv + 1) % environments.length;
+const env = environments[currentEnv];
+
+scene.background.setHex(env.bg);
+scene.fog.color.setHex(env.bg);
+gridHelper.material.color.setHex(env.grid);
+mainLight.color.setHex(env.light);
+
+const alertBox = document.getElementById("seasonAlert");
+alertBox.innerText = "AREA CLEARED. ENTERING: " + env.name;
+alertBox.style.color = "#" + env.grid.toString(16).padStart(6, '0');
+alertBox.style.textShadow = "0 0 15px #" + env.grid.toString(16).padStart(6, '0');
+alertBox.style.display = "block";
+
+setTimeout(() => alertBox.style.display = "none", 4000);
+}
+
+function createPlayer() {
+player = new THREE.Group();
+
+const torso = new THREE.Mesh(new THREE.BoxGeometry(1.2, 1.6, 0.8), new THREE.MeshStandardMaterial({ color: 0x222222 }));
+torso.position.y = 1.8;
+player.add(torso);
+
+const head = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.8, 0.8), new THREE.MeshStandardMaterial({ color: 0x111111 }));
+head.position.y = 3.0;
+player.add(head);
+
+const visor = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.2, 0.2), new THREE.MeshStandardMaterial({ color: 0x00c6ff, emissive: 0x00c6ff, emissiveIntensity: 3 }));
+visor.position.set(0, 3.0, 0.35);
+player.add(visor);
+
+// Sword Arm (Right side)
+sword = new THREE.Group();
+bladeMat = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0x00c6ff, emissiveIntensity: 3 });
+const blade = new THREE.Mesh(new THREE.CapsuleGeometry(0.12, 3.5, 4, 8), bladeMat);
+blade.position.y = 2.5;
+sword.add(blade);
+sword.position.set(0.9, 1.5, 0);
+player.add(sword);
+
+scene.add(player);
+}
+
+function attachGun() {
+gunGroup = new THREE.Group();
+
+// 3D Gun Model build
+const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.2, 1.5, 8), new THREE.MeshStandardMaterial({ color: 0x444444, metalness: 0.8 }));
+barrel.rotation.x = Math.PI / 2;
+barrel.position.z = 0.5;
+
+const body = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.5, 0.8), new THREE.MeshStandardMaterial({ color: 0x111111 }));
+
+const energyCore = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.3, 0.4), new THREE.MeshStandardMaterial({ color: 0x00ff00, emissive: 0x00ff00, emissiveIntensity: 3 }));
+
+gunGroup.add(barrel);
+gunGroup.add(body);
+gunGroup.add(energyCore);
+
+gunGroup.position.set(-0.9, 1.8, 0); // Attach to left side
+player.add(gunGroup);
+}
+
+function spawnEnemy(isBoss = false) {
+const enemy = new THREE.Group();
+
+if (isBoss) {
+// FULL 3D BOSS MECH
+const body = new THREE.Mesh(new THREE.BoxGeometry(4, 5, 3), new THREE.MeshStandardMaterial({ color: 0xaa8800, metalness: 0.6 }));
+body.position.y = 4;
+enemy.add(body);
+
+const head = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), new THREE.MeshStandardMaterial({ color: 0x222222 }));
+head.position.y = 7.5;
+enemy.add(head);
+
+const eye = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.5, 0.5), new THREE.MeshStandardMaterial({ color: 0xff0000, emissive: 0xff0000, emissiveIntensity: 5 }));
+eye.position.set(0, 7.5, 1);
+enemy.add(eye);
+
+const armL = new THREE.Mesh(new THREE.BoxGeometry(1.5, 4, 1.5), new THREE.MeshStandardMaterial({ color: 0x555555 }));
+armL.position.set(-3, 4, 0);
+enemy.add(armL);
+
+const armR = armL.clone();
+armR.position.set(3, 4, 0);
+enemy.add(armR);
+
+} else {
+// Little Drone
+const core = new THREE.Mesh(new THREE.OctahedronGeometry(1.5), new THREE.MeshStandardMaterial({ color: 0x000000 }));
+const glow = new THREE.Mesh(new THREE.BoxGeometry(2, 0.2, 2), new THREE.MeshStandardMaterial({ color: 0xff0033, emissive: 0xff0000, emissiveIntensity: 4 }));
+core.position.y = 2; glow.position.y = 2;
+enemy.add(core); enemy.add(glow);
+}
+
+const angle = Math.random() * Math.PI * 2;
+const dist = 80;
+enemy.position.set(player.position.x + Math.cos(angle)*dist, 0, player.position.z + Math.sin(angle)*dist);
+
+enemy.hp = isBoss ? (swordDamage * 10) : enemyBaseHp;
+enemy.isBoss = isBoss;
+enemy.speed = isBoss ? enemyBaseSpeed * 1.05 : enemyBaseSpeed;
+
+enemies.push(enemy);
+scene.add(enemy);
+
+if (isBoss) {
+document.getElementById("seasonAlert").innerText = "WARNING: HEAVY MECH DETECTED";
+document.getElementById("seasonAlert").style.color = "yellow";
+document.getElementById("seasonAlert").style.display = "block";
+}
+}
+
+function shootBossProjectile(bossPos) {
+const proj = new THREE.Mesh(new THREE.SphereGeometry(1.2), new THREE.MeshStandardMaterial({ color: 0xff0000, emissive: 0xff0000, emissiveIntensity: 5 }));
+proj.position.copy(bossPos);
+proj.position.y += 4; // Shoot from chest height
+const aimVector = new THREE.Vector3().subVectors(player.position, proj.position).normalize();
+proj.velocity = aimVector.multiplyScalar(0.7);
+projectiles.push(proj);
+scene.add(proj);
+}
+
+function shootPlayerGun() {
+if (!hasGun || !gameRunning) return;
+
+// Gun Recoil Animation
+gunGroup.position.z += 0.3;
+setTimeout(() => gunGroup.position.z -= 0.3, 100);
+
+const pBullet = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.3, 1.5), new THREE.MeshStandardMaterial({ color: 0x00ff00, emissive: 0x00ff00, emissiveIntensity: 5 }));
+
+// Calculate shooting direction based on where the player is facing
+const shootDir = new THREE.Vector3(0, 0, -1).applyQuaternion(player.quaternion).normalize();
+
+pBullet.position.copy(player.position);
+pBullet.position.y += 1.8; // Chest height
+pBullet.position.x -= 0.9; // Left arm offset
+
+pBullet.velocity = shootDir.multiplyScalar(1.5); // Bullet speed
+pBullet.quaternion.copy(player.quaternion); // Face the bullet the right way
+
+playerProjectiles.push(pBullet);
+scene.add(pBullet);
+}
+
+function attackSwing() {
+if (!gameRunning) return;
+sword.rotation.x = -2.0;
+setTimeout(() => sword.rotation.x = 0, 150);
+
+enemies.forEach(e => {
+if (e.position.distanceTo(player.position) < (e.isBoss ? 12 : 8)) {
+e.hp -= swordDamage;
+const pushDir = new THREE.Vector3().subVectors(e.position, player.position).normalize();
+e.position.addScaledVector(pushDir, e.isBoss ? 0.2 : 5);
+}
+});
+}
+
+function setupInput() {
+window.addEventListener("keydown", e => {
+keys[e.key.toLowerCase()] = true;
+if (e.code === "Space" && !isJumping) {
+isJumping = true; yVelocity = 0.45;
+}
+if (e.key.toLowerCase() === 'g' && !gCooldown) {
+gCooldown = true;
+document.getElementById("gStatus").innerText = "CHARGING...";
+enemies.forEach(en => { if(en.position.distanceTo(player.position) < 40) en.hp -= 300; });
+setTimeout(() => { gCooldown = false; document.getElementById("gStatus").innerText = "[G] POWER READY"; }, 10000);
+}
+});
+window.addEventListener("keyup", e => keys[e.key.toLowerCase()] = false);
+
+// Mouse Controls
+window.addEventListener("mousedown", e => {
+if (e.button === 0) attackSwing(); // Left click = Sword
+if (e.button === 2) shootPlayerGun(); // Right click = Gun
+});
+}
+
+function animate() {
+requestAnimationFrame(animate);
+if (gameRunning) {
+let mS = keys["shift"] ? 0.6 : 0.35;
+if (keys["w"]) player.translateZ(-mS);
+if (keys["s"]) player.translateZ(mS);
+if (keys["a"]) player.rotation.y += 0.06;
+if (keys["d"]) player.rotation.y -= 0.06;
+
+player.position.y += yVelocity;
+if (isJumping) {
+yVelocity += gravity;
+if (player.position.y <= 0) { player.position.y = 0; isJumping = false; yVelocity = 0; }
+}
+
+// Player Bullets Logic
+playerProjectiles = playerProjectiles.filter(pb => {
+pb.position.add(pb.velocity);
+let hitSomething = false;
+
+enemies.forEach(e => {
+if (!hitSomething && pb.position.distanceTo(e.position) < (e.isBoss ? 5 : 3)) {
+e.hp -= gunDamage;
+hitSomething = true;
+}
+});
+
+if (hitSomething || pb.position.distanceTo(player.position) > 200) {
+scene.remove(pb); return false;
+}
+return true;
+});
+
+// Boss Projectiles Logic
+projectiles = projectiles.filter(p => {
+p.position.add(p.velocity);
+if (p.position.distanceTo(player.position) < 3) {
+health -= 15; scene.remove(p); return false;
+}
+if (p.position.distanceTo(player.position) > 200) {
+scene.remove(p); return false;
+}
+return true;
+});
+
+// Enemy Logic
+enemies = enemies.filter(e => {
+if (e.hp <= 0) {
+scene.remove(e);
+
+if (e.isBoss) {
+coins += 10; health = 100;
+document.getElementById("seasonAlert").style.display = "none";
+changeSeason(); // BIG CHANGE: Shift environment!
+} else {
+coins += 1;
+}
+
+totalKills++;
+document.getElementById("killCount").innerText = totalKills;
+document.getElementById("coinDisplay").innerText = coins + " COINS";
+if (totalKills % 10 === 0) spawnEnemy(true);
+return false;
+}
+
+const direction = new THREE.Vector3().subVectors(player.position, e.position).normalize();
+e.position.addScaledVector(direction, e.speed);
+e.lookAt(player.position);
+
+if (e.isBoss && Math.random() < 0.02) shootBossProjectile(e.position);
+if (!e.isBoss && e.position.distanceTo(player.position) < 4) health -= 0.3;
+
+return true;
+});
+
+if (enemies.length < 5) spawnEnemy(false);
+
+document.getElementById("healthFill").style.width = Math.max(0, health) + "%";
+if (health <= 0) {
+alert("YOU DIED. TOTAL KILLS: " + totalKills); location.reload();
+}
+
+const camTarget = player.position.clone().add(new THREE.Vector3(0, 12, 26).applyQuaternion(player.quaternion));
+camera.position.lerp(camTarget, 0.1);
+camera.lookAt(player.position.clone().add(new THREE.Vector3(0, 3, 0)));
+}
+renderer.render(scene, camera);
+}
+
+document.getElementById("startBtn").onclick = () => {
+document.getElementById("mainMenu").style.display = "none";
+document.getElementById("topUI").style.display = "flex";
+gameRunning = true;
+init();
+};
+
+document.getElementById("buySword").onclick = () => {
+if (coins >= 10) {
+coins -= 10; swordDamage += 40;
+bladeMat.emissive.setHex(Math.random() * 0xffffff);
+enemyBaseHp += 30;
+document.getElementById("coinDisplay").innerText = coins + " COINS";
+}
+};
+
+document.getElementById("buyGun").onclick = () => {
+if (coins >= 50 && !hasGun) {
+coins -= 50;
+hasGun = true;
+attachGun(); // Gives the player the 3D model gun
+document.getElementById("coinDisplay").innerText = coins + " COINS";
+document.getElementById("buyGun").innerText = "BLASTER ACQUIRED";
+document.getElementById("buyGun").style.background = "#ffcc00";
+document.getElementById("buyGun").style.color = "black";
+setTimeout(() => document.getElementById("buyGun").style.display = "none", 2000);
+}
+};
+</script>
+</body>
+</html>
